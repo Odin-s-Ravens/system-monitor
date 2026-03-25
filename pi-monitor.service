@@ -1,0 +1,15 @@
+[Unit]
+Description=Pi System Monitor Dashboard
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/system-monitor
+ExecStart=/home/pi/system-monitor/venv/bin/python server.py
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
