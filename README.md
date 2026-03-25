@@ -18,7 +18,7 @@ A lightweight, real-time system monitoring dashboard designed for Raspberry Pi. 
 git clone <repo-url> ~/system-monitor
 cd ~/system-monitor
 
-# Run setup (creates venv, installs deps, enables service)
+# Run setup (no dependencies to install — pure Python!)
 chmod +x setup.sh
 ./setup.sh
 ```
@@ -28,10 +28,7 @@ Open `http://<your-pi-ip>:8080` in your browser.
 ## Manual Run (without systemd)
 
 ```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-python server.py
+python3 server.py
 ```
 
 ## Configuration
@@ -56,6 +53,6 @@ sudo journalctl -u pi-monitor -f    # View logs
 
 ## Requirements
 
-- Python 3.7+
-- ~15MB RAM
-- ~50MB disk (including dependencies and 72h of data)
+- Python 3.7+ (no external packages needed — zero dependencies)
+- ~10MB RAM
+- ~20MB disk (including 72h of historical data)

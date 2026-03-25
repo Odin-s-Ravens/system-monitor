@@ -1,99 +1,137 @@
-"""Lightweight async web server for the monitoring dashboard."""
+"""Lightweight HTTP server for the monitoring dashboard.
 
-import asyncio
+Uses only Python stdlib — no external dependencies.
+"""
+
 import json
 import os
+import threading
 import time
-
-from aiohttp import web
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+from urllib.parse import urlparse, parse_qs
 
 import collector
 import config
 import storage
 
-# Cache the latest snapshot in memory to avoid re-collecting on every request
+# Cache the latest snapshot in memory
 _latest_snapshot = {}
+_lock = threading.Lock()
 
 
-async def collect_loop():
-    """Background task: collect metrics at regular intervals."""
-    # Prime the CPU percent measurement (first call always returns 0)
-    import psutil
-    psutil.cpu_percent(interval=None)
+class MonitorHandler(SimpleHTTPRequestHandler):
+    """Handle API requests and serve static files."""
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path == "/":
+            self._serve_file("static/index.html", "text/html")
+        elif path == "/api/current":
+            self._serve_json(self._get_current())
+        elif path == "/api/history":
+            params = parse_qs(parsed.query)
+            hours = float(params.get("hours", ["1"])[0])
+            hours = max(0.1, min(hours, config.HISTORY_RETENTION_HOURS))
+            data = storage.get_history(hours)
+            self._serve_json(data)
+        elif path.startswith("/static/"):
+            # Serve static files
+            rel_path = path.lstrip("/")
+            base_dir = os.path.dirname(os.path.abspath(__file__))
+            file_path = os.path.normpath(os.path.join(base_dir, rel_path))
+            # Prevent directory traversal
+            if not file_path.startswith(os.path.join(base_dir, "static")):
+                self.send_error(403)
+                return
+            self._serve_file(rel_path, self._guess_type(file_path))
+        else:
+            self.send_error(404)
+
+    def _get_current(self):
+        with _lock:
+            if not _latest_snapshot:
+                return {"error": "collecting"}
+            data = dict(_latest_snapshot)
+        data["uptime_seconds"] = time.time() - data.get("boot_time", time.time())
+        return data
+
+    def _serve_json(self, data):
+        body = json.dumps(data).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", len(body))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve_file(self, rel_path, content_type):
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        file_path = os.path.join(base_dir, rel_path)
+        try:
+            with open(file_path, "rb") as f:
+                body = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", len(body))
+            self.end_headers()
+            self.wfile.write(body)
+        except FileNotFoundError:
+            self.send_error(404)
+
+    def _guess_type(self, path):
+        ext = os.path.splitext(path)[1].lower()
+        return {
+            ".html": "text/html",
+            ".css": "text/css",
+            ".js": "application/javascript",
+            ".json": "application/json",
+            ".png": "image/png",
+            ".svg": "image/svg+xml",
+            ".ico": "image/x-icon",
+        }.get(ext, "application/octet-stream")
+
+    def log_message(self, format, *args):
+        """Suppress default request logging to reduce noise."""
+        pass
+
+
+def collect_loop():
+    """Background thread: collect metrics at regular intervals."""
+    # Prime the CPU usage calculation (first reading is always a baseline)
+    collector.collect_snapshot()
+    time.sleep(1)
 
     cleanup_counter = 0
     while True:
         snap = collector.collect_snapshot()
-        _latest_snapshot.update(snap)
+        with _lock:
+            _latest_snapshot.update(snap)
         storage.store_snapshot(snap)
 
-        # Cleanup old data every ~100 cycles (~8 min at 5s interval)
         cleanup_counter += 1
         if cleanup_counter >= 100:
             storage.cleanup_old_data()
             cleanup_counter = 0
 
-        await asyncio.sleep(config.COLLECT_INTERVAL)
+        time.sleep(config.COLLECT_INTERVAL)
 
 
-async def handle_index(request):
-    """Serve the dashboard HTML."""
-    path = os.path.join(os.path.dirname(__file__), "static", "index.html")
-    return web.FileResponse(path)
+def main():
+    storage.init_db()
 
+    # Start metrics collection in background thread
+    t = threading.Thread(target=collect_loop, daemon=True)
+    t.start()
 
-async def handle_current(request):
-    """Return current system metrics as JSON."""
-    if not _latest_snapshot:
-        return web.json_response({"error": "collecting"}, status=503)
-
-    # Add uptime
-    data = dict(_latest_snapshot)
-    data["uptime_seconds"] = time.time() - data.get("boot_time", time.time())
-    return web.json_response(data)
-
-
-async def handle_history(request):
-    """Return historical metrics as JSON."""
+    server = HTTPServer((config.HOST, config.PORT), MonitorHandler)
+    print(f"Pi Monitor running at http://{config.HOST}:{config.PORT}")
     try:
-        hours = float(request.query.get("hours", "1"))
-    except ValueError:
-        hours = 1
-    hours = max(0.1, min(hours, config.HISTORY_RETENTION_HOURS))
-    data = storage.get_history(hours)
-    return web.json_response(data)
-
-
-async def start_background_tasks(app):
-    app["collector"] = asyncio.ensure_future(collect_loop())
-
-
-async def cleanup_background_tasks(app):
-    app["collector"].cancel()
-    try:
-        await app["collector"]
-    except asyncio.CancelledError:
-        pass
-
-
-def create_app():
-    app = web.Application()
-    app.on_startup.append(start_background_tasks)
-    app.on_cleanup.append(cleanup_background_tasks)
-
-    app.router.add_get("/", handle_index)
-    app.router.add_get("/api/current", handle_current)
-    app.router.add_get("/api/history", handle_history)
-
-    # Serve static files
-    static_dir = os.path.join(os.path.dirname(__file__), "static")
-    app.router.add_static("/static/", static_dir)
-
-    return app
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down...")
+        server.shutdown()
 
 
 if __name__ == "__main__":
-    storage.init_db()
-    app = create_app()
-    print(f"Starting Pi Monitor on http://{config.HOST}:{config.PORT}")
-    web.run_app(app, host=config.HOST, port=config.PORT, print=None)
+    main()

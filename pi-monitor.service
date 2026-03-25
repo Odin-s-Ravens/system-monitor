@@ -6,7 +6,7 @@ After=network.target
 Type=simple
 User=pi
 WorkingDirectory=/home/pi/system-monitor
-ExecStart=/home/pi/system-monitor/venv/bin/python server.py
+ExecStart=/usr/bin/python3 server.py
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1

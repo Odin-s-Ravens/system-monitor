@@ -10,10 +10,14 @@ CURRENT_USER="${SUDO_USER:-$USER}"
 echo "Install directory: $INSTALL_DIR"
 echo "User: $CURRENT_USER"
 
-# Create virtual environment
-echo "Creating virtual environment..."
-python3 -m venv "$INSTALL_DIR/venv"
-"$INSTALL_DIR/venv/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
+# Verify Python 3 is available
+if ! command -v python3 &> /dev/null; then
+    echo "Error: python3 is required but not installed."
+    exit 1
+fi
+
+echo "Using: $(python3 --version)"
+echo "No external dependencies needed — pure Python stdlib."
 
 # Generate systemd service file with correct paths
 echo "Setting up systemd service..."
@@ -26,7 +30,7 @@ After=network.target
 Type=simple
 User=$CURRENT_USER
 WorkingDirectory=$INSTALL_DIR
-ExecStart=$INSTALL_DIR/venv/bin/python server.py
+ExecStart=/usr/bin/python3 server.py
 Restart=always
 RestartSec=5
 Environment=PYTHONUNBUFFERED=1

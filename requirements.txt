@@ -1,2 +1,2 @@
-aiohttp==3.9.5
-psutil==5.9.8
+# No external dependencies required!
+# This project uses only Python stdlib.

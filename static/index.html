@@ -149,6 +149,14 @@
       <span class="metric-label">Received</span>
       <span class="metric-value" id="netRecv">--</span>
     </div>
+    <div class="metric-row" style="margin-top:6px;border-top:1px solid var(--border);padding-top:6px">
+      <span class="metric-label">Upload Rate</span>
+      <span class="metric-value" id="netRateSent" style="font-size:0.9rem">--</span>
+    </div>
+    <div class="metric-row">
+      <span class="metric-label">Download Rate</span>
+      <span class="metric-value" id="netRateRecv" style="font-size:0.9rem">--</span>
+    </div>
     <div class="metric-row">
       <span class="metric-label">Load Avg</span>
       <span class="metric-value" id="loadAvg">--</span>
@@ -285,6 +293,8 @@ async function fetchCurrent() {
 
     document.getElementById('netSent').textContent = fmtBytes(d.net_bytes_sent);
     document.getElementById('netRecv').textContent = fmtBytes(d.net_bytes_recv);
+    document.getElementById('netRateSent').textContent = fmtBytes(d.net_rate_sent || 0) + '/s';
+    document.getElementById('netRateRecv').textContent = fmtBytes(d.net_rate_recv || 0) + '/s';
     document.getElementById('loadAvg').textContent = d.load_1 + ' / ' + d.load_5 + ' / ' + d.load_15;
     document.getElementById('uptime').textContent = fmtUptime(d.uptime_seconds);
 
