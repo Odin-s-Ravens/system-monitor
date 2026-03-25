@@ -12,10 +12,12 @@ from urllib.parse import urlparse, parse_qs
 
 import collector
 import config
+import containers
 import storage
 
 # Cache the latest snapshot in memory
 _latest_snapshot = {}
+_latest_containers = []
 _lock = threading.Lock()
 
 
@@ -30,6 +32,10 @@ class MonitorHandler(SimpleHTTPRequestHandler):
             self._serve_file("static/index.html", "text/html")
         elif path == "/api/current":
             self._serve_json(self._get_current())
+        elif path == "/api/containers":
+            with _lock:
+                data = list(_latest_containers)
+            self._serve_json(data)
         elif path == "/api/history":
             params = parse_qs(parsed.query)
             hours = float(params.get("hours", ["1"])[0])
@@ -103,11 +109,24 @@ def collect_loop():
     time.sleep(1)
 
     cleanup_counter = 0
+    container_counter = 0
     while True:
         snap = collector.collect_snapshot()
         with _lock:
             _latest_snapshot.update(snap)
         storage.store_snapshot(snap)
+
+        # Collect container stats every 3rd cycle (~15s) to keep overhead low
+        container_counter += 1
+        if container_counter >= 3:
+            try:
+                cdata = containers.get_containers()
+                with _lock:
+                    global _latest_containers
+                    _latest_containers = cdata
+            except Exception:
+                pass
+            container_counter = 0
 
         cleanup_counter += 1
         if cleanup_counter >= 100:

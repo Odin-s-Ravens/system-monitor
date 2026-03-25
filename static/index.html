@@ -60,6 +60,46 @@
   .bar-inner {
     height: 100%; border-radius: 4px; transition: width 0.5s ease;
   }
+  /* Container table */
+  .containers-section { margin-bottom: 20px; }
+  .containers-section h2 { font-size: 0.95rem; color: var(--muted); margin-bottom: 10px; font-weight: 500; }
+  .container-count { color: var(--accent); font-weight: 600; }
+  .container-table {
+    width: 100%; border-collapse: collapse;
+    font-size: 0.8rem;
+  }
+  .container-table th {
+    text-align: left; color: var(--muted); font-weight: 500;
+    padding: 8px 10px; border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .container-table td {
+    padding: 8px 10px; border-bottom: 1px solid rgba(42,45,58,0.5);
+    white-space: nowrap;
+  }
+  .container-table tr:hover td { background: rgba(108,158,255,0.04); }
+  .container-table .name-col { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+  .container-table .image-col { max-width: 200px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+  .state-badge {
+    display: inline-block; padding: 2px 8px; border-radius: 4px;
+    font-size: 0.7rem; font-weight: 600; text-transform: uppercase;
+  }
+  .state-running { background: rgba(76,175,132,0.15); color: var(--green); }
+  .state-exited { background: rgba(224,85,85,0.15); color: var(--red); }
+  .state-paused { background: rgba(232,185,49,0.15); color: var(--yellow); }
+  .state-created { background: rgba(108,158,255,0.15); color: var(--accent); }
+  .mini-bar {
+    display: inline-block; height: 6px; border-radius: 3px;
+    min-width: 2px; max-width: 80px; vertical-align: middle; margin-right: 6px;
+  }
+  .no-containers { color: var(--muted); font-size: 0.85rem; padding: 20px 0; }
+  .container-charts { margin-bottom: 20px; }
+  @media (max-width: 600px) {
+    .container-table { font-size: 0.7rem; }
+    .container-table .image-col { display: none; }
+    .container-table th:nth-child(5),
+    .container-table td:nth-child(5) { display: none; }
+  }
   .chart-card { grid-column: 1 / -1; }
   .chart-row {
     display: grid;
@@ -161,6 +201,40 @@
       <span class="metric-label">Load Avg</span>
       <span class="metric-value" id="loadAvg">--</span>
     </div>
+  </div>
+</div>
+
+<!-- Containers -->
+<div class="card containers-section" id="containersSection" style="display:none">
+  <h2>Podman Containers <span class="container-count" id="containerCount"></span></h2>
+  <div style="overflow-x:auto">
+    <table class="container-table">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Image</th>
+          <th>State</th>
+          <th>CPU</th>
+          <th>Memory</th>
+          <th>Net I/O</th>
+          <th>Block I/O</th>
+          <th>PIDs</th>
+        </tr>
+      </thead>
+      <tbody id="containerRows"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Container resource chart -->
+<div class="chart-row container-charts" id="containerChartsSection" style="display:none">
+  <div class="card">
+    <h2>Container CPU Usage %</h2>
+    <div class="chart-wrap"><canvas id="chartContainerCpu"></canvas></div>
+  </div>
+  <div class="card">
+    <h2>Container Memory Usage %</h2>
+    <div class="chart-wrap"><canvas id="chartContainerMem"></canvas></div>
   </div>
 </div>
 
@@ -335,6 +409,117 @@ async function fetchHistory() {
   } catch (e) { /* retry next cycle */ }
 }
 
+// --- Container bar charts ---
+const containerColors = [
+  '#6c9eff', '#4caf84', '#e8b931', '#e09040', '#e05555',
+  '#b06cff', '#5cc9e0', '#ff6c9e', '#9eff6c', '#ff9e6c'
+];
+
+let containerCpuChart = null;
+let containerMemChart = null;
+
+function initContainerCharts() {
+  const barOpts = {
+    responsive: true, maintainAspectRatio: false,
+    indexAxis: 'y',
+    animation: { duration: 300 },
+    plugins: { legend: { display: false } },
+    scales: {
+      x: {
+        beginAtZero: true,
+        grid: { color: 'rgba(255,255,255,0.05)' },
+        ticks: { color: '#666', font: { size: 10 } }
+      },
+      y: {
+        grid: { display: false },
+        ticks: { color: '#aaa', font: { size: 11 } }
+      }
+    }
+  };
+  containerCpuChart = new Chart(document.getElementById('chartContainerCpu'), {
+    type: 'bar', data: { labels: [], datasets: [{ data: [], backgroundColor: [] }] },
+    options: { ...barOpts, scales: { ...barOpts.scales, x: { ...barOpts.scales.x, max: 100 } } }
+  });
+  containerMemChart = new Chart(document.getElementById('chartContainerMem'), {
+    type: 'bar', data: { labels: [], datasets: [{ data: [], backgroundColor: [] }] },
+    options: { ...barOpts, scales: { ...barOpts.scales, x: { ...barOpts.scales.x, max: 100 } } }
+  });
+}
+
+async function fetchContainers() {
+  try {
+    const r = await fetch('/api/containers');
+    if (!r.ok) return;
+    const data = await r.json();
+
+    const section = document.getElementById('containersSection');
+    const chartsSection = document.getElementById('containerChartsSection');
+    const tbody = document.getElementById('containerRows');
+    const countEl = document.getElementById('containerCount');
+
+    if (!data || data.length === 0) {
+      section.style.display = 'none';
+      chartsSection.style.display = 'none';
+      return;
+    }
+
+    section.style.display = 'block';
+    const running = data.filter(c => c.state === 'running');
+    countEl.textContent = '(' + running.length + ' running / ' + data.length + ' total)';
+
+    // Build table rows
+    tbody.innerHTML = data.map(c => {
+      const stateClass = 'state-' + (c.state === 'running' ? 'running' :
+        c.state === 'exited' ? 'exited' : c.state === 'paused' ? 'paused' : 'created');
+      const cpuColor = c.cpu_percent > 80 ? 'var(--red)' : c.cpu_percent > 40 ? 'var(--yellow)' : 'var(--green)';
+      const memColor = c.mem_percent > 80 ? 'var(--red)' : c.mem_percent > 40 ? 'var(--yellow)' : 'var(--accent)';
+      return '<tr>' +
+        '<td class="name-col" title="' + esc(c.name) + '">' + esc(c.name) + '</td>' +
+        '<td class="image-col" title="' + esc(c.image) + '">' + esc(shortImage(c.image)) + '</td>' +
+        '<td><span class="state-badge ' + stateClass + '">' + esc(c.state) + '</span></td>' +
+        '<td><span class="mini-bar" style="width:' + Math.max(2, c.cpu_percent * 0.8) + 'px;background:' + cpuColor + '"></span>' + c.cpu_percent.toFixed(1) + '%</td>' +
+        '<td><span class="mini-bar" style="width:' + Math.max(2, c.mem_percent * 0.8) + 'px;background:' + memColor + '"></span>' + fmtBytes(c.mem_used_bytes) + '</td>' +
+        '<td>' + fmtBytes(c.net_in_bytes) + ' / ' + fmtBytes(c.net_out_bytes) + '</td>' +
+        '<td>' + fmtBytes(c.block_in_bytes) + ' / ' + fmtBytes(c.block_out_bytes) + '</td>' +
+        '<td>' + c.pids + '</td>' +
+        '</tr>';
+    }).join('');
+
+    // Update bar charts with running containers only
+    if (running.length > 0) {
+      chartsSection.style.display = 'grid';
+      const names = running.map(c => c.name.length > 20 ? c.name.slice(0, 18) + '..' : c.name);
+      const colors = running.map((_, i) => containerColors[i % containerColors.length]);
+
+      containerCpuChart.data.labels = names;
+      containerCpuChart.data.datasets[0].data = running.map(c => c.cpu_percent);
+      containerCpuChart.data.datasets[0].backgroundColor = colors;
+      containerCpuChart.update('none');
+
+      containerMemChart.data.labels = names;
+      containerMemChart.data.datasets[0].data = running.map(c => c.mem_percent);
+      containerMemChart.data.datasets[0].backgroundColor = colors;
+      containerMemChart.update('none');
+    } else {
+      chartsSection.style.display = 'none';
+    }
+
+  } catch (e) { /* retry next cycle */ }
+}
+
+function esc(s) {
+  const d = document.createElement('div');
+  d.textContent = s || '';
+  return d.innerHTML;
+}
+
+function shortImage(img) {
+  // Trim registry prefix for display
+  if (!img) return '';
+  const parts = img.split('/');
+  return parts.length > 2 ? parts.slice(-2).join('/') : img;
+}
+
 function setRange(h) {
   currentRange = h;
   document.querySelectorAll('.time-controls button').forEach(b => {
@@ -345,10 +530,13 @@ function setRange(h) {
 
 // --- Init ---
 initCharts();
+initContainerCharts();
 fetchCurrent();
 fetchHistory();
+fetchContainers();
 setInterval(fetchCurrent, POLL_MS);
 setInterval(fetchHistory, POLL_MS * 5);
+setInterval(fetchContainers, POLL_MS * 5);
 </script>
 </body>
 </html>
