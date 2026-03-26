@@ -46,7 +46,7 @@ sudo systemctl start pi-monitor
 
 echo ""
 echo "=== Setup Complete ==="
-echo "Dashboard is running at: http://$(hostname -I | awk '{print $1}'):8080"
+echo "Dashboard is running at: http://$(hostname -I | awk '{print $1}')"
 echo ""
 echo "Useful commands:"
 echo "  sudo systemctl status pi-monitor   # Check status"

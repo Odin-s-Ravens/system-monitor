@@ -1,7 +1,7 @@
 """Configuration for the system monitor."""
 
 HOST = "0.0.0.0"
-PORT = 8080
+PORT = 80
 
 # How often to collect metrics (seconds)
 COLLECT_INTERVAL = 5
