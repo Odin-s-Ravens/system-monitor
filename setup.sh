@@ -28,7 +28,7 @@ After=network.target
 
 [Service]
 Type=simple
-User=$CURRENT_USER
+User=root
 WorkingDirectory=$INSTALL_DIR
 ExecStart=/usr/bin/python3 server.py
 Restart=always
@@ -46,7 +46,7 @@ sudo systemctl start pi-monitor
 
 echo ""
 echo "=== Setup Complete ==="
-echo "Dashboard is running at: http://$(hostname -I | awk '{print $1}'):8080"
+echo "Dashboard is running at: http://$(hostname -I | awk '{print $1}')"
 echo ""
 echo "Useful commands:"
 echo "  sudo systemctl status pi-monitor   # Check status"
