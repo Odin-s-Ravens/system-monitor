@@ -28,7 +28,7 @@ After=network.target
 
 [Service]
 Type=simple
-User=$CURRENT_USER
+User=root
 WorkingDirectory=$INSTALL_DIR
 ExecStart=/usr/bin/python3 server.py
 Restart=always
