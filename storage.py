@@ -31,6 +31,32 @@ def init_db():
     conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_metrics_timestamp ON metrics(timestamp)
     """)
+
+    # Migrate older databases: add columns introduced after the first release
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(metrics)")}
+    for col, coltype in (
+        ("disk_read_bps", "INTEGER"),
+        ("disk_write_bps", "INTEGER"),
+        ("throttle_flags", "INTEGER"),
+    ):
+        if col not in existing:
+            conn.execute(f"ALTER TABLE metrics ADD COLUMN {col} {coltype}")
+
+    # Per-backend history: processes listening on ports and containers alike
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS backend_metrics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp REAL NOT NULL,
+            key TEXT NOT NULL,
+            name TEXT,
+            cpu_percent REAL,
+            mem_mb REAL
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_backend_key_ts
+        ON backend_metrics(key, timestamp)
+    """)
     conn.commit()
     conn.close()
 
@@ -42,8 +68,9 @@ def store_snapshot(snap):
         """INSERT INTO metrics
            (timestamp, cpu_percent, cpu_freq_mhz, load_1, load_5, load_15,
             mem_used_mb, mem_percent, swap_used_mb, swap_percent,
-            disk_used_gb, disk_percent, net_bytes_sent, net_bytes_recv, cpu_temp)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            disk_used_gb, disk_percent, net_bytes_sent, net_bytes_recv, cpu_temp,
+            disk_read_bps, disk_write_bps, throttle_flags)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             snap["timestamp"],
             snap["cpu_percent"],
@@ -60,10 +87,64 @@ def store_snapshot(snap):
             snap["net_bytes_sent"],
             snap["net_bytes_recv"],
             snap["cpu_temp"],
+            snap.get("disk_read_bps", 0),
+            snap.get("disk_write_bps", 0),
+            snap.get("throttle_flags"),
         ),
     )
     conn.commit()
     conn.close()
+
+
+def store_backend_snapshot(rows):
+    """Store one history row per backend.
+
+    Each row: (key, name, cpu_percent, mem_mb).
+    """
+    if not rows:
+        return
+    now = time.time()
+    conn = sqlite3.connect(config.DB_PATH)
+    conn.executemany(
+        """INSERT INTO backend_metrics (timestamp, key, name, cpu_percent, mem_mb)
+           VALUES (?, ?, ?, ?, ?)""",
+        [(now, key, name, cpu, mem) for key, name, cpu, mem in rows],
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_backend_history(key, hours=1):
+    """Get CPU/memory history for one backend, downsampled to ~300 points."""
+    since = time.time() - (hours * 3600)
+    conn = sqlite3.connect(config.DB_PATH)
+    conn.row_factory = sqlite3.Row
+
+    count = conn.execute(
+        "SELECT COUNT(*) FROM backend_metrics WHERE key = ? AND timestamp >= ?",
+        (key, since),
+    ).fetchone()[0]
+
+    if count > 300:
+        step = count // 300
+        rows = conn.execute(
+            """SELECT * FROM (
+                SELECT timestamp, cpu_percent, mem_mb,
+                       ROW_NUMBER() OVER (ORDER BY timestamp) AS rn
+                FROM backend_metrics WHERE key = ? AND timestamp >= ?
+            ) WHERE rn % ? = 0 ORDER BY timestamp""",
+            (key, since, step),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT timestamp, cpu_percent, mem_mb FROM backend_metrics
+               WHERE key = ? AND timestamp >= ? ORDER BY timestamp""",
+            (key, since),
+        ).fetchall()
+
+    conn.close()
+    return [{"timestamp": r["timestamp"], "cpu_percent": r["cpu_percent"],
+             "mem_mb": r["mem_mb"]} for r in rows]
 
 
 def cleanup_old_data():
@@ -71,6 +152,7 @@ def cleanup_old_data():
     cutoff = time.time() - (config.HISTORY_RETENTION_HOURS * 3600)
     conn = sqlite3.connect(config.DB_PATH)
     conn.execute("DELETE FROM metrics WHERE timestamp < ?", (cutoff,))
+    conn.execute("DELETE FROM backend_metrics WHERE timestamp < ?", (cutoff,))
     conn.execute("PRAGMA optimize")
     conn.commit()
     conn.close()

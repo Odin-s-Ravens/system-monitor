@@ -13,11 +13,13 @@ from urllib.parse import urlparse, parse_qs
 import collector
 import config
 import containers
+import processes
 import storage
 
 # Cache the latest snapshot in memory
 _latest_snapshot = {}
 _latest_containers = []
+_latest_processes = []
 _lock = threading.Lock()
 
 
@@ -36,11 +38,21 @@ class MonitorHandler(SimpleHTTPRequestHandler):
             with _lock:
                 data = list(_latest_containers)
             self._serve_json(data)
+        elif path == "/api/backends":
+            with _lock:
+                data = {
+                    "processes": list(_latest_processes),
+                    "containers": list(_latest_containers),
+                }
+            self._serve_json(data)
+        elif path == "/api/backend_history":
+            params = parse_qs(parsed.query)
+            key = params.get("key", [""])[0]
+            hours = self._parse_hours(params)
+            self._serve_json(storage.get_backend_history(key, hours))
         elif path == "/api/history":
             params = parse_qs(parsed.query)
-            hours = float(params.get("hours", ["1"])[0])
-            hours = max(0.1, min(hours, config.HISTORY_RETENTION_HOURS))
-            data = storage.get_history(hours)
+            data = storage.get_history(self._parse_hours(params))
             self._serve_json(data)
         elif path.startswith("/static/"):
             # Serve static files
@@ -55,12 +67,20 @@ class MonitorHandler(SimpleHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def _parse_hours(self, params):
+        try:
+            hours = float(params.get("hours", ["1"])[0])
+        except ValueError:
+            hours = 1.0
+        return max(0.1, min(hours, config.HISTORY_RETENTION_HOURS))
+
     def _get_current(self):
         with _lock:
             if not _latest_snapshot:
                 return {"error": "collecting"}
             data = dict(_latest_snapshot)
         data["uptime_seconds"] = time.time() - data.get("boot_time", time.time())
+        data["sysinfo"] = collector.get_sysinfo()
         return data
 
     def _serve_json(self, data):
@@ -116,14 +136,27 @@ def collect_loop():
             _latest_snapshot.update(snap)
         storage.store_snapshot(snap)
 
-        # Collect container stats every 3rd cycle (~15s) to keep overhead low
+        # Collect backend stats (containers + port listeners) every 3rd
+        # cycle (~15s) to keep overhead low
         container_counter += 1
         if container_counter >= 3:
             try:
                 cdata = containers.get_containers()
+                pdata = processes.get_backends()
                 with _lock:
-                    global _latest_containers
+                    global _latest_containers, _latest_processes
                     _latest_containers = cdata
+                    _latest_processes = pdata
+
+                history_rows = [
+                    (p["key"], p["name"], p["cpu_percent"], p["mem_rss_mb"])
+                    for p in pdata
+                ] + [
+                    (f"ct:{c['name']}", c["name"], c["cpu_percent"],
+                     round(c["mem_used_bytes"] / 1048576, 1))
+                    for c in cdata if c["state"] == "running"
+                ]
+                storage.store_backend_snapshot(history_rows)
             except Exception:
                 pass
             container_counter = 0
