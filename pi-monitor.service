@@ -2,9 +2,10 @@
 Description=Pi System Monitor Dashboard
 After=network.target
 
+# Reference template — setup.sh generates the real unit with the correct paths.
 [Service]
 Type=simple
-User=pi
+User=root
 WorkingDirectory=/home/pi/system-monitor
 ExecStart=/usr/bin/python3 server.py
 Restart=always
